@@ -79,6 +79,7 @@ from zenmapCore.ProxySupport import (
     render_proxychains_config,
     validate_proxy_settings,
 )
+from zenmapCore.TargetNormalizer import normalize_targets
 from zenmapCore.UmitLogging import log
 from zenmapCore.UmitConf import PathsConfig
 from zenmapCore.Name import APP_NAME
@@ -115,10 +116,19 @@ class NmapCommand(object):
         self.proxy_settings = proxy_settings
         self.proxychains_binary = None
         self.proxychains_config_filename = None
+        self.target_notice = ""
         self.proxy_notice = ""
 
         self.ops = NmapOptions()
         self.ops.parse_string(command)
+        normalized_targets, target_changes = normalize_targets(self.ops.target_specs)
+        if target_changes:
+            self.ops.target_specs = normalized_targets
+            self.command = self.ops.render_string()
+            self.target_notice = "\n".join(
+                "[Zenmap] Normalized target: %s -> %s" % (old, new)
+                for old, new in target_changes
+            ) + "\n"
         # Replace the executable name with the value of nmap_command_path.
         self.ops.executable = paths_config.nmap_command_path
 
@@ -342,12 +352,13 @@ class NmapCommand(object):
     def get_output(self):
         """Return the complete contents of the self.stdout_file. This modifies
         the file pointer."""
+        prefix = self.target_notice + self.proxy_notice
         if self.stdout_file is None:
-            return self.proxy_notice
+            return prefix
         self.stdout_file.seek(0)
         output = self.stdout_file.read()
-        if self.proxy_notice:
-            return self.proxy_notice + output
+        if prefix:
+            return prefix + output
         return output
 
     def get_xml_output_filename(self):

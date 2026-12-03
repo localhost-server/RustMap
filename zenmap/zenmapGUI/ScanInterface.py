@@ -94,6 +94,7 @@ from zenmapCore.NmapParser import NmapParser
 from zenmapCore.Paths import Path, get_extra_executable_search_paths
 from zenmapCore.UmitLogging import log
 from zenmapCore.NmapOptions import NmapOptions, split_quoted, join_quoted
+from zenmapCore.TargetNormalizer import normalize_targets
 import zenmapCore.I18N  # lgtm[py/unused-import]
 
 # How often the live output view refreshes, in milliseconds.
@@ -299,7 +300,7 @@ class ScanInterface(HIGVBox):
 
     def _target_entry_changed(self, editable):
         target_string = self.toolbar.get_selected_target()
-        targets = split_quoted(target_string)
+        targets, _ = normalize_targets(split_quoted(target_string))
 
         ops = NmapOptions()
         ops.parse_string(self.command_toolbar.get_command())
@@ -325,7 +326,7 @@ class ScanInterface(HIGVBox):
 
         # Use the targets from the command entry, if there are any, otherwise
         # use any targets from the profile.
-        targets = split_quoted(target_string)
+        targets, _ = normalize_targets(split_quoted(target_string))
         if len(targets) > 0:
             ops.target_specs = targets
         else:
@@ -364,6 +365,24 @@ class ScanInterface(HIGVBox):
         target = self.toolbar.selected_target
         command = self.command_toolbar.command
         profile = self.toolbar.selected_profile
+
+        if target != '':
+            normalized_targets, target_changes = normalize_targets(split_quoted(target))
+            if target_changes:
+                target = join_quoted(normalized_targets)
+                self.set_target_quiet(target)
+
+        if command != '':
+            ops = NmapOptions()
+            ops.parse_string(command)
+            normalized_cmd_targets, cmd_changes = normalize_targets(ops.target_specs)
+            if cmd_changes:
+                ops.target_specs = normalized_cmd_targets
+                command = ops.render_string()
+                self.set_command_quiet(command)
+                if target == '':
+                    target = join_quoted(normalized_cmd_targets)
+                    self.set_target_quiet(target)
 
         log.debug(">>> Start Scan:")
         log.debug(">>> Target: '%s'" % target)

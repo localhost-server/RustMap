@@ -98,6 +98,16 @@ class ScanProxyToolbarTest(unittest.TestCase):
         iface = ScanInterface()
         self.assertIsInstance(iface.proxy_toolbar, ScanProxyToolbar)
 
+    def test_scan_interface_normalizes_pasted_url_in_command(self):
+        from zenmapGUI.ScanInterface import ScanInterface
+
+        iface = ScanInterface()
+        iface.toolbar.set_selected_target("https://github.com/termux/termux-docker")
+        cmd_text = iface.command_toolbar.get_command()
+        self.assertIn("github.com", cmd_text)
+        self.assertNotIn("https://", cmd_text)
+        self.assertNotIn("/termux/termux-docker", cmd_text)
+
 
 if __name__ == "__main__":
     unittest.main()
