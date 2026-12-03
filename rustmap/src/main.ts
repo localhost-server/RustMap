@@ -450,7 +450,7 @@ function render() {
         <div class="row">
           <div class="field grow">
             <label for="target-input">Target</label>
-            <input type="text" id="target-input" class="input-full" placeholder="github.com, 192.168.1.0/24, or paste any URL..." value="${esc(state.targetInput)}" />
+            <input type="text" id="target-input" class="input-full" placeholder="Enter URL" value="${esc(state.targetInput)}" />
             <span id="target-hint" class="target-hint" style="display:${state.normalizedPreview ? "inline-flex" : "none"}">${state.normalizedPreview ? esc("→ " + state.normalizedPreview) : ""}</span>
           </div>
           <div class="field">
