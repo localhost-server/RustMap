@@ -671,3 +671,133 @@ class PathsConfig(object):
     nmap_command_path = property(get_nmap_command_path, set_nmap_command_path)
     ndiff_command_path = property(
             get_ndiff_command_path, set_ndiff_command_path)
+
+
+class ProxyConfig(object):
+    section_name = "proxy"
+
+    default_enabled = False
+    default_proxy_type = "socks5"
+    default_host = ""
+    default_port = 10000
+    default_proxy_dns = True
+    default_username = ""
+    default_password = ""
+    default_proxychains_path = ""
+
+    def __init__(self, parser=None):
+        self._parser = parser if parser is not None else config_parser
+        if not self._parser.has_section(self.section_name):
+            self.create_section()
+
+    def save_changes(self):
+        self._parser.save_changes()
+
+    def create_section(self):
+        self._parser.add_section(self.section_name)
+        self.enabled = self.default_enabled
+        self.proxy_type = self.default_proxy_type
+        self.host = self.default_host
+        self.port = self.default_port
+        self.proxy_dns = self.default_proxy_dns
+        self.username = self.default_username
+        self.password = self.default_password
+        self.proxychains_path = self.default_proxychains_path
+
+    def _get_it(self, p_name, default):
+        try:
+            return self._parser.get(self.section_name, p_name)
+        except (NoOptionError, NoSectionError):
+            return default
+
+    def _set_it(self, p_name, value):
+        if not self._parser.has_section(self.section_name):
+            self._parser.add_section(self.section_name)
+        self._parser.set(self.section_name, p_name, str(value))
+
+    def get_enabled(self):
+        val = self._get_it("enabled", self.default_enabled)
+        return str(val).strip().lower() in ("1", "true", "yes", "on")
+
+    def set_enabled(self, value):
+        self._set_it("enabled", bool(value))
+
+    def get_proxy_type(self):
+        val = str(self._get_it("proxy_type", self.default_proxy_type)).strip().lower()
+        return val if val in ("socks5", "http", "socks4") else self.default_proxy_type
+
+    def set_proxy_type(self, value):
+        self._set_it("proxy_type", str(value).strip().lower())
+
+    def get_host(self):
+        return str(self._get_it("host", self.default_host)).strip()
+
+    def set_host(self, value):
+        self._set_it("host", str(value).strip())
+
+    def get_port(self):
+        try:
+            port = int(self._get_it("port", self.default_port))
+        except (ValueError, TypeError):
+            return self.default_port
+        return port if 1 <= port <= 65535 else self.default_port
+
+    def set_port(self, value):
+        self._set_it("port", int(value))
+
+    def get_proxy_dns(self):
+        val = self._get_it("proxy_dns", self.default_proxy_dns)
+        return str(val).strip().lower() in ("1", "true", "yes", "on")
+
+    def set_proxy_dns(self, value):
+        self._set_it("proxy_dns", bool(value))
+
+    def get_username(self):
+        return str(self._get_it("username", self.default_username))
+
+    def set_username(self, value):
+        self._set_it("username", str(value))
+
+    def get_password(self):
+        return str(self._get_it("password", self.default_password))
+
+    def set_password(self, value):
+        self._set_it("password", str(value))
+
+    def get_proxychains_path(self):
+        return str(self._get_it("proxychains_path", self.default_proxychains_path)).strip()
+
+    def set_proxychains_path(self, value):
+        self._set_it("proxychains_path", str(value).strip())
+
+    def to_settings(self):
+        from zenmapCore.ProxySupport import ProxySettings
+        return ProxySettings(
+            enabled=self.enabled,
+            proxy_type=self.proxy_type,
+            host=self.host,
+            port=self.port,
+            proxy_dns=self.proxy_dns,
+            username=self.username,
+            password=self.password,
+            proxychains_path=self.proxychains_path,
+        )
+
+    def from_settings(self, settings):
+        self.enabled = settings.enabled
+        self.proxy_type = settings.proxy_type
+        self.host = settings.host
+        self.port = settings.port
+        self.proxy_dns = settings.proxy_dns
+        self.username = settings.username
+        self.password = settings.password
+        self.proxychains_path = settings.proxychains_path
+
+    enabled = property(get_enabled, set_enabled)
+    proxy_type = property(get_proxy_type, set_proxy_type)
+    host = property(get_host, set_host)
+    port = property(get_port, set_port)
+    proxy_dns = property(get_proxy_dns, set_proxy_dns)
+    username = property(get_username, set_username)
+    password = property(get_password, set_password)
+    proxychains_path = property(get_proxychains_path, set_proxychains_path)

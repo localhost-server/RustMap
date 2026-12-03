@@ -73,6 +73,12 @@ import subprocess
 
 import zenmapCore.Paths
 from zenmapCore.NmapOptions import NmapOptions
+from zenmapCore.ProxySupport import (
+    adapt_nmap_options_for_proxy,
+    find_proxychains_binary,
+    render_proxychains_config,
+    validate_proxy_settings,
+)
 from zenmapCore.UmitLogging import log
 from zenmapCore.UmitConf import PathsConfig
 from zenmapCore.Name import APP_NAME
@@ -98,7 +104,7 @@ class NmapCommand(object):
     The normal output (stdout and stderr) are written to the file object
     self.stdout_file."""
 
-    def __init__(self, command):
+    def __init__(self, command, proxy_settings=None):
         """Initialize an Nmap command. This creates temporary files for
         redirecting the various types of output and sets the backing
         command-line string."""
@@ -106,6 +112,10 @@ class NmapCommand(object):
         self.command_process = None
 
         self.stdout_file = None
+        self.proxy_settings = proxy_settings
+        self.proxychains_binary = None
+        self.proxychains_config_filename = None
+        self.proxy_notice = ""
 
         self.ops = NmapOptions()
         self.ops.parse_string(command)
@@ -136,15 +146,85 @@ class NmapCommand(object):
             os.close(fh)
             self.ops["-oX"] = escape_nmap_filename(self.xml_output_filename)
 
+        if self.proxy_settings is not None and self.proxy_settings.enabled:
+            try:
+                self._configure_proxy(self.proxy_settings)
+            except Exception:
+                self.close()
+                raise
+
         log.debug(">>> Temporary files:")
         log.debug(">>> XML OUTPUT: %s" % self.xml_output_filename)
 
+    def _configure_proxy(self, proxy_settings):
+        validate_proxy_settings(proxy_settings)
+        binary = find_proxychains_binary(
+            configured_path=proxy_settings.proxychains_path,
+            search_path=self.get_path(),
+        )
+        if not binary:
+            raise RuntimeError(
+                "Proxy mode is enabled, but 'proxychains4' was not found. "
+                "Install proxychains4 (or set proxychains_path in zenmap.conf)."
+            )
+
+        changes = adapt_nmap_options_for_proxy(
+            self.ops, proxy_dns=proxy_settings.proxy_dns
+        )
+        cfg_content = render_proxychains_config(proxy_settings)
+
+        fh, cfg_filename = tempfile.mkstemp(
+            prefix=APP_NAME + "-proxychains-", suffix=".conf"
+        )
+        try:
+            os.chmod(cfg_filename, 0o600)
+            with os.fdopen(fh, "w", encoding="utf-8") as cfg_file:
+                cfg_file.write(cfg_content)
+        except Exception:
+            try:
+                os.remove(cfg_filename)
+            except OSError:
+                pass
+            raise
+
+        self.proxychains_binary = binary
+        self.proxychains_config_filename = cfg_filename
+
+        notice_lines = [
+            "[Zenmap Proxy] Routing scan via %s (%s)" % (
+                proxy_settings.display_url(),
+                os.path.basename(binary),
+            )
+        ]
+        for change in changes:
+            notice_lines.append("[Zenmap Proxy] %s" % change)
+        self.proxy_notice = "\n".join(notice_lines) + "\n\n"
+        log.debug(">>> PROXYCHAINS CONFIG: %s" % self.proxychains_config_filename)
+
+    def build_execution_command(self):
+        command_list = self.ops.render()
+        if self.proxychains_binary and self.proxychains_config_filename:
+            return [
+                self.proxychains_binary,
+                "-q",
+                "-f",
+                self.proxychains_config_filename,
+            ] + command_list
+        return command_list
+
     def close(self):
         """Close and remove temporary output files used by the command."""
-        self.stdout_file.close()
-        if self.xml_is_temp:
+        if self.stdout_file is not None:
+            self.stdout_file.close()
+        if self.xml_is_temp and self.xml_output_filename:
             try:
                 os.remove(self.xml_output_filename)
+            except OSError as e:
+                if e.errno != errno.ENOENT:
+                    raise
+        if self.proxychains_config_filename:
+            try:
+                os.remove(self.proxychains_config_filename)
             except OSError as e:
                 if e.errno != errno.ENOENT:
                     raise
@@ -190,6 +270,9 @@ class NmapCommand(object):
         for path in zenmapCore.Paths.get_extra_executable_search_paths():
             if path not in search_paths:
                 search_paths.append(path)
+        local_bin = os.path.expanduser("~/.local/bin")
+        if os.path.isdir(local_bin) and local_bin not in search_paths:
+            search_paths.append(local_bin)
         return os.pathsep.join(search_paths)
 
     def run_scan(self, stderr=None):
@@ -209,7 +292,7 @@ class NmapCommand(object):
         env["PATH"] = search_paths
         log.debug("PATH=%s" % env["PATH"])
 
-        command_list = self.ops.render()
+        command_list = self.build_execution_command()
         log.debug("Running command: %s" % repr(command_list))
 
         startupinfo = None
@@ -259,8 +342,13 @@ class NmapCommand(object):
     def get_output(self):
         """Return the complete contents of the self.stdout_file. This modifies
         the file pointer."""
+        if self.stdout_file is None:
+            return self.proxy_notice
         self.stdout_file.seek(0)
-        return self.stdout_file.read()
+        output = self.stdout_file.read()
+        if self.proxy_notice:
+            return self.proxy_notice + output
+        return output
 
     def get_xml_output_filename(self):
         """Return the name of the XML (-oX) output file."""
