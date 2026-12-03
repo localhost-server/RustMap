@@ -78,7 +78,7 @@ from zenmapGUI.higwidgets.higscrollers import HIGScrolledWindow
 
 from zenmapGUI.FilterBar import FilterBar
 from zenmapGUI.ScanHostDetailsPage import ScanHostDetailsPage
-from zenmapGUI.ScanToolbar import ScanCommandToolbar, ScanToolbar
+from zenmapGUI.ScanToolbar import ScanCommandToolbar, ScanProxyToolbar, ScanToolbar
 from zenmapGUI.ScanHostsView import ScanHostsView
 from zenmapGUI.ScanOpenPortsPage import ScanOpenPortsPage
 from zenmapGUI.ScanNmapOutputPage import ScanNmapOutputPage
@@ -140,6 +140,7 @@ class ScanInterface(HIGVBox):
 
         self.__create_toolbar()
         self.__create_command_toolbar()
+        self.__create_proxy_toolbar()
 
         self.select_default_profile()
 
@@ -181,6 +182,7 @@ class ScanInterface(HIGVBox):
 
         self.top_box._pack_noexpand_nofill(self.toolbar)
         self.top_box._pack_noexpand_nofill(self.command_toolbar)
+        self.top_box._pack_noexpand_nofill(self.proxy_toolbar)
 
         self._pack_noexpand_nofill(self.top_box)
         self._pack_expand_fill(self.scan_result)
@@ -282,6 +284,9 @@ class ScanInterface(HIGVBox):
         self.command_entry_changed_handler = \
             self.command_toolbar.command_entry.connect(
                     'changed', self._command_entry_changed)
+
+    def __create_proxy_toolbar(self):
+        self.proxy_toolbar = ScanProxyToolbar()
 
     def _command_entry_changed(self, editable):
         ops = NmapOptions()
@@ -462,8 +467,11 @@ class ScanInterface(HIGVBox):
         Schedule a timer to refresh the output and check the scan for
         completion."""
         try:
-            command_execution = NmapCommand(command)
-        except IOError as e:
+            proxy_settings = self.proxy_toolbar.get_proxy_settings()
+            if proxy_settings.enabled:
+                self.proxy_toolbar.save_config()
+            command_execution = NmapCommand(command, proxy_settings=proxy_settings)
+        except (IOError, ValueError, RuntimeError) as e:
             warn_dialog = HIGAlertDialog(
                         message_format=_("Error building command"),
                         secondary_text=_("Error message: %s") % str(e),

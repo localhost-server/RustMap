@@ -56,15 +56,23 @@
 # *
 # ***************************************************************************/
 
+import threading
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk
+from gi.repository import GLib, Gtk, Pango
 
 from zenmapGUI.higwidgets.higboxes import HIGHBox
 from zenmapGUI.higwidgets.higlabels import HIGEntryLabel
 
 import zenmapCore.I18N  # lgtm[py/unused-import]
+from zenmapCore.ProxySupport import (
+    ProxySettings,
+    test_proxy_connection,
+    validate_proxy_settings,
+)
+from zenmapCore.UmitConf import ProxyConfig
+from zenmapCore.UmitLogging import log
 
 from zenmapGUI.ProfileCombo import ProfileCombo
 from zenmapGUI.TargetCombo import TargetCombo
@@ -92,6 +100,255 @@ class ScanCommandToolbar(HIGHBox):
         self.command_entry.set_text(command)
 
     command = property(get_command, set_command)
+
+
+class ScanProxyToolbar(HIGHBox):
+    """Toolbar for configuring and testing an HTTP/SOCKS4/SOCKS5 proxy used
+    via proxychains4 for Zenmap scans."""
+
+    PROXY_TYPES = (
+        ("socks5", "SOCKS5"),
+        ("http", "HTTP"),
+        ("socks4", "SOCKS4"),
+    )
+
+    DEFAULT_PORTS = {
+        "socks5": "10000",
+        "http": "8080",
+        "socks4": "1080",
+    }
+
+    def __init__(self, proxy_config=None):
+        HIGHBox.__init__(self)
+        self.proxy_config = proxy_config if proxy_config is not None else ProxyConfig()
+        self._username = self.proxy_config.username
+        self._password = self.proxy_config.password
+        self._proxychains_path = self.proxy_config.proxychains_path
+        self._loading = True
+
+        self.proxy_enabled_check = Gtk.CheckButton.new_with_label(_("Use Proxy"))
+
+        self.type_label = HIGEntryLabel(_("Type:"))
+        self.type_combo = Gtk.ComboBoxText()
+        for type_id, label in self.PROXY_TYPES:
+            self.type_combo.append(type_id, label)
+
+        self.host_label = HIGEntryLabel(_("Host:"))
+        self.host_entry = Gtk.Entry()
+        self.host_entry.set_placeholder_text("192.168.31.204")
+        self.host_entry.set_width_chars(16)
+
+        self.port_label = HIGEntryLabel(_("Port:"))
+        self.port_entry = Gtk.Entry()
+        self.port_entry.set_placeholder_text("10000")
+        self.port_entry.set_width_chars(6)
+
+        self.proxy_dns_check = Gtk.CheckButton.new_with_label(_("Remote DNS"))
+        self.auth_button = Gtk.Button.new_with_label(_("Auth..."))
+        self.test_button = Gtk.Button.new_with_label(_("Test"))
+
+        self.status_label = Gtk.Label(label="")
+        self.status_label.set_xalign(0.0)
+        self.status_label.set_ellipsize(Pango.EllipsizeMode.END)
+
+        self._pack_noexpand_nofill(self.proxy_enabled_check)
+        self._pack_noexpand_nofill(self.type_label)
+        self._pack_noexpand_nofill(self.type_combo)
+        self._pack_noexpand_nofill(self.host_label)
+        self._pack_noexpand_nofill(self.host_entry)
+        self._pack_noexpand_nofill(self.port_label)
+        self._pack_noexpand_nofill(self.port_entry)
+        self._pack_noexpand_nofill(self.proxy_dns_check)
+        self._pack_noexpand_nofill(self.auth_button)
+        self._pack_noexpand_nofill(self.test_button)
+        self._pack_expand_fill(self.status_label)
+
+        self._load_from_config()
+        self._loading = False
+
+        self.proxy_enabled_check.connect("toggled", self._on_enabled_toggled)
+        self.type_combo.connect("changed", self._on_type_changed)
+        self.host_entry.connect("focus-out-event", self._on_field_focus_out)
+        self.port_entry.connect("focus-out-event", self._on_field_focus_out)
+        self.proxy_dns_check.connect("toggled", self._on_setting_changed)
+        self.auth_button.connect("clicked", self._on_auth_clicked)
+        self.test_button.connect("clicked", self._on_test_clicked)
+
+        self._update_sensitivity()
+        self._update_auth_label()
+
+    def _load_from_config(self):
+        self.proxy_enabled_check.set_active(self.proxy_config.enabled)
+        self.type_combo.set_active_id(self.proxy_config.proxy_type)
+        if self.type_combo.get_active_id() is None:
+            self.type_combo.set_active_id("socks5")
+        self.host_entry.set_text(self.proxy_config.host)
+        self.port_entry.set_text(str(self.proxy_config.port))
+        self.proxy_dns_check.set_active(self.proxy_config.proxy_dns)
+
+    def _update_sensitivity(self):
+        enabled = self.proxy_enabled_check.get_active()
+        for widget in (
+            self.type_label,
+            self.type_combo,
+            self.host_label,
+            self.host_entry,
+            self.port_label,
+            self.port_entry,
+            self.proxy_dns_check,
+            self.auth_button,
+            self.test_button,
+        ):
+            widget.set_sensitive(enabled)
+
+    def _update_auth_label(self):
+        if self._username and self._password:
+            self.auth_button.set_label(_("Auth*"))
+        else:
+            self.auth_button.set_label(_("Auth..."))
+
+    def _on_enabled_toggled(self, widget):
+        self._update_sensitivity()
+        if not self.proxy_enabled_check.get_active():
+            self.status_label.set_text("")
+        if not self._loading:
+            self.save_config()
+
+    def _on_type_changed(self, widget):
+        ptype = self.type_combo.get_active_id() or "socks5"
+        if not self.port_entry.get_text().strip():
+            self.port_entry.set_text(self.DEFAULT_PORTS.get(ptype, "10000"))
+        if not self._loading:
+            self.save_config()
+
+    def _on_field_focus_out(self, widget, event):
+        if not self._loading:
+            self.save_config()
+        return False
+
+    def _on_setting_changed(self, widget):
+        if not self._loading:
+            self.save_config()
+
+    def _on_auth_clicked(self, widget):
+        parent = self.get_toplevel()
+        if not isinstance(parent, Gtk.Window):
+            parent = None
+        dialog = Gtk.Dialog(
+            title=_("Proxy Authentication"),
+            transient_for=parent,
+            flags=Gtk.DialogFlags.MODAL | Gtk.DialogFlags.DESTROY_WITH_PARENT,
+        )
+        dialog.add_buttons(
+            Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+            Gtk.STOCK_OK, Gtk.ResponseType.OK,
+        )
+        box = dialog.get_content_area()
+        box.set_border_width(8)
+        box.set_spacing(6)
+
+        grid = Gtk.Grid(column_spacing=8, row_spacing=6)
+        user_label = Gtk.Label(label=_("Username:"), xalign=0.0)
+        user_entry = Gtk.Entry()
+        user_entry.set_text(self._username)
+        pass_label = Gtk.Label(label=_("Password:"), xalign=0.0)
+        pass_entry = Gtk.Entry()
+        pass_entry.set_visibility(False)
+        pass_entry.set_text(self._password)
+
+        grid.attach(user_label, 0, 0, 1, 1)
+        grid.attach(user_entry, 1, 0, 1, 1)
+        grid.attach(pass_label, 0, 1, 1, 1)
+        grid.attach(pass_entry, 1, 1, 1, 1)
+        box.add(grid)
+        dialog.show_all()
+
+        response = dialog.run()
+        if response == Gtk.ResponseType.OK:
+            self._username = user_entry.get_text()
+            self._password = pass_entry.get_text()
+            self._update_auth_label()
+            self.save_config()
+        dialog.destroy()
+
+    def set_status(self, message, ok=None):
+        escaped = GLib.markup_escape_text(message)
+        if ok is True:
+            self.status_label.set_markup(
+                '<span foreground="#1a7f37">%s</span>' % escaped
+            )
+        elif ok is False:
+            self.status_label.set_markup(
+                '<span foreground="#cf222e">%s</span>' % escaped
+            )
+        else:
+            self.status_label.set_text(message)
+
+    def _on_test_clicked(self, widget):
+        try:
+            settings = self.get_proxy_settings(validate=True)
+        except ValueError as exc:
+            self.set_status(str(exc), ok=False)
+            return
+
+        self.save_config()
+        self.test_button.set_sensitive(False)
+        self.set_status(_("Testing %s...") % settings.display_url(), ok=None)
+
+        def worker():
+            ok, msg = test_proxy_connection(settings, timeout=5.0)
+            GLib.idle_add(self._finish_test, ok, msg)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_test(self, ok, message):
+        self.test_button.set_sensitive(self.proxy_enabled_check.get_active())
+        self.set_status(message, ok=ok)
+        return False
+
+    def get_proxy_settings(self, validate=False):
+        enabled = self.proxy_enabled_check.get_active()
+        ptype = self.type_combo.get_active_id() or "socks5"
+        host = self.host_entry.get_text().strip()
+        port_text = self.port_entry.get_text().strip()
+
+        if port_text == "":
+            port = self.proxy_config.port if not (validate or enabled) else 0
+        else:
+            try:
+                port = int(port_text)
+            except ValueError as exc:
+                if validate or enabled:
+                    raise ValueError(
+                        "Proxy port must be an integer between 1 and 65535."
+                    ) from exc
+                port = self.proxy_config.port
+
+        settings = ProxySettings(
+            enabled=enabled,
+            proxy_type=ptype,
+            host=host,
+            port=port,
+            proxy_dns=self.proxy_dns_check.get_active(),
+            username=self._username,
+            password=self._password,
+            proxychains_path=self._proxychains_path,
+        )
+        if validate or enabled:
+            validate_proxy_settings(settings)
+        return settings
+
+    def save_config(self):
+        try:
+            settings = self.get_proxy_settings(validate=False)
+        except ValueError:
+            # Do not overwrite saved config with partially typed invalid port/host.
+            return
+        try:
+            self.proxy_config.from_settings(settings)
+            self.proxy_config.save_changes()
+        except OSError as exc:
+            log.debug(">>> Error saving proxy config: %s" % str(exc))
 
 
 class ScanToolbar(HIGHBox):
