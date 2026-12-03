@@ -76,6 +76,8 @@ pub struct ScanRecord {
     pub started_at: String,
     pub status: String, // "running" | "completed" | "failed" | "cancelled"
     pub output: String,
+    #[serde(default)]
+    pub raw_xml: Option<String>,
     pub parsed: Option<ParsedScan>,
     pub error: Option<String>,
 }
@@ -174,6 +176,189 @@ pub fn delete_history_record(scan_id: &str) -> Result<Vec<ScanRecord>, String> {
     Ok(items)
 }
 
+fn targets_file_path() -> PathBuf {
+    config_dir().join("targets.json")
+}
+
+pub fn load_recent_targets() -> Vec<String> {
+    if let Ok(text) = fs::read_to_string(targets_file_path()) {
+        if let Ok(items) = serde_json::from_str::<Vec<String>>(&text) {
+            return items;
+        }
+    }
+    Vec::new()
+}
+
+pub fn record_recent_target(target: &str) -> Vec<String> {
+    let clean = target.trim();
+    let mut items = load_recent_targets();
+    if !clean.is_empty() && clean != "custom" {
+        items.retain(|t| t != clean);
+        items.insert(0, clean.to_string());
+        items.truncate(40);
+        let dir = config_dir();
+        if fs::create_dir_all(&dir).is_ok() {
+            if let Ok(json) = serde_json::to_string_pretty(&items) {
+                let _ = fs::write(targets_file_path(), json);
+            }
+        }
+    }
+    items
+}
+
+pub fn import_xml_scan(filename: &str, xml_content: &str) -> Result<ScanRecord, String> {
+    let parsed = parse_nmap_xml(xml_content)?;
+    let target = parsed
+        .hosts
+        .first()
+        .and_then(|h| h.hostnames.first().cloned().or_else(|| Some(h.address.clone())))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| filename.to_string());
+
+    let mut summary_lines = vec![format!("[RustMap] Imported Nmap XML: {filename}")];
+    if !parsed.args.is_empty() {
+        summary_lines.push(format!("Command: {}", parsed.args));
+    }
+    for h in &parsed.hosts {
+        let hlabel = if let Some(hn) = h.hostnames.first() {
+            format!("{hn} ({})", h.address)
+        } else {
+            h.address.clone()
+        };
+        summary_lines.push(format!("\nHost: {hlabel} [{}]", h.status));
+        for p in &h.ports {
+            let banner = [p.product.as_str(), p.version.as_str()]
+                .iter()
+                .filter(|s| !s.is_empty())
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" ");
+            summary_lines.push(format!(
+                "{}/{}\t{}\t{}\t{}",
+                p.port_id, p.protocol, p.state, p.service_name, banner
+            ));
+        }
+    }
+    if !parsed.summary.is_empty() {
+        summary_lines.push(format!("\n{}", parsed.summary));
+    }
+
+    let record = ScanRecord {
+        id: Uuid::new_v4().to_string(),
+        target,
+        profile: "Imported XML".to_string(),
+        command: if parsed.args.is_empty() {
+            format!("nmap (imported from {filename})")
+        } else {
+            parsed.args.clone()
+        },
+        proxy_url: None,
+        started_at: Utc::now().to_rfc3339(),
+        status: "completed".to_string(),
+        output: summary_lines.join("\n"),
+        raw_xml: Some(xml_content.to_string()),
+        parsed: Some(parsed),
+        error: None,
+    };
+    append_history_record(record.clone());
+    Ok(record)
+}
+
+pub fn export_scan_to_file(record: &ScanRecord, format: &str, path: &str) -> Result<String, String> {
+    let content = match format {
+        "xml" => record
+            .raw_xml
+            .clone()
+            .ok_or_else(|| "This scan has no raw Nmap XML available to export.".to_string())?,
+        "json" => serde_json::to_string_pretty(record)
+            .map_err(|e| format!("Failed serializing JSON: {e}"))?,
+        "txt" => record.output.clone(),
+        "csv" => {
+            let mut rows = vec!["host,address,status,port,protocol,state,service,product,version".to_string()];
+            if let Some(parsed) = &record.parsed {
+                for h in &parsed.hosts {
+                    let hn = h.hostnames.first().cloned().unwrap_or_default();
+                    for p in &h.ports {
+                        let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+                        rows.push(format!(
+                            "{},{},{},{},{},{},{},{},{}",
+                            esc(&hn),
+                            esc(&h.address),
+                            esc(&h.status),
+                            p.port_id,
+                            esc(&p.protocol),
+                            esc(&p.state),
+                            esc(&p.service_name),
+                            esc(&p.product),
+                            esc(&p.version),
+                        ));
+                    }
+                }
+            }
+            rows.join("\n")
+        }
+        other => return Err(format!("Unsupported export format '{other}'.")),
+    };
+
+    let dest = if path.trim().is_empty() {
+        let base_dir = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let safe_target: String = record
+            .target
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+            .collect();
+        let ts = Utc::now().format("%Y%m%d-%H%M%S");
+        base_dir.join(format!("rustmap-{safe_target}-{ts}.{format}"))
+    } else {
+        PathBuf::from(path.trim())
+    };
+
+    fs::write(&dest, content).map_err(|e| format!("Failed writing {}: {e}", dest.display()))?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+pub fn search_history_records(query: &str) -> Vec<ScanRecord> {
+    let q = query.trim().to_ascii_lowercase();
+    let items = load_history();
+    if q.is_empty() {
+        return items;
+    }
+    items
+        .into_iter()
+        .filter(|r| {
+            if r.target.to_ascii_lowercase().contains(&q)
+                || r.profile.to_ascii_lowercase().contains(&q)
+                || r.command.to_ascii_lowercase().contains(&q)
+                || r.output.to_ascii_lowercase().contains(&q)
+            {
+                return true;
+            }
+            if let Some(parsed) = &r.parsed {
+                for h in &parsed.hosts {
+                    if h.address.to_ascii_lowercase().contains(&q)
+                        || h.hostnames.iter().any(|hn| hn.to_ascii_lowercase().contains(&q))
+                        || h.os_matches.iter().any(|o| o.name.to_ascii_lowercase().contains(&q))
+                    {
+                        return true;
+                    }
+                    for p in &h.ports {
+                        if p.port_id.to_string() == q
+                            || p.service_name.to_ascii_lowercase().contains(&q)
+                            || p.product.to_ascii_lowercase().contains(&q)
+                            || p.version.to_ascii_lowercase().contains(&q)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        })
+        .collect()
+}
+
 pub fn build_command_preview(profile_cmd: &str, raw_target: &str) -> String {
     let clean_target = crate::target::normalize_target_string(raw_target).0;
     let base = profile_cmd.trim();
@@ -233,7 +418,9 @@ pub async fn launch_scan(
     let mut spawn_program = exe.clone();
     let mut spawn_args: Vec<String> = Vec::new();
 
-    if proxy.enabled {
+    let effective_proxy_enabled = proxy.enabled && !proxy.host.trim().is_empty() && proxy.port > 0;
+
+    if effective_proxy_enabled {
         validate_proxy_settings(&proxy)?;
         let pc_bin = find_proxychains_binary(&proxy.proxychains_path).ok_or_else(|| {
             "Proxy mode is enabled, but 'proxychains4' was not found on PATH or ~/.local/bin."
@@ -289,12 +476,14 @@ pub async fn launch_scan(
     };
 
     let clean_target = crate::target::normalize_target_string(&target).0;
+    let final_target = if clean_target.is_empty() { target } else { clean_target };
+    let _ = record_recent_target(&final_target);
     let initial_record = ScanRecord {
         id: scan_id.clone(),
-        target: if clean_target.is_empty() { target } else { clean_target },
+        target: final_target,
         profile,
         command: display_cmd,
-        proxy_url: if proxy.enabled {
+        proxy_url: if effective_proxy_enabled {
             Some(proxy.display_url())
         } else {
             None
@@ -302,6 +491,7 @@ pub async fn launch_scan(
         started_at: Utc::now().to_rfc3339(),
         status: "running".to_string(),
         output: initial_output.clone(),
+        raw_xml: None,
         parsed: None,
         error: None,
     };
@@ -403,6 +593,7 @@ pub async fn launch_scan(
                 if let Ok(parsed) = parse_nmap_xml(&xml_content) {
                     record.parsed = Some(parsed);
                 }
+                record.raw_xml = Some(xml_content);
             }
         }
 
