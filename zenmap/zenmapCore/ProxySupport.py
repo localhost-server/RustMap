@@ -28,6 +28,8 @@ class ProxySettings:
     username: str = ""
     password: str = ""
     proxychains_path: str = ""
+    concurrency: int = 50
+    max_retries: int = 1
 
     def display_url(self) -> str:
         scheme = self.proxy_type.strip().lower()
@@ -68,6 +70,24 @@ def validate_proxy_settings(settings: ProxySettings) -> None:
         raise ValueError("Proxy authentication requires both username and password.")
     if user and (_has_forbidden_chars(user) or _has_forbidden_chars(pw)):
         raise ValueError("Proxy username and password cannot contain whitespace or newlines.")
+
+    if isinstance(settings.concurrency, bool):
+        raise ValueError("Concurrency must be an integer between 0 and 1000.")
+    try:
+        concurrency = int(settings.concurrency)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Concurrency must be an integer between 0 and 1000.") from exc
+    if not (0 <= concurrency <= 1000):
+        raise ValueError("Concurrency must be between 0 and 1000.")
+
+    if isinstance(settings.max_retries, bool):
+        raise ValueError("Max retries must be an integer between -1 and 20.")
+    try:
+        max_retries = int(settings.max_retries)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Max retries must be an integer between -1 and 20.") from exc
+    if not (-1 <= max_retries <= 20):
+        raise ValueError("Max retries must be between -1 and 20.")
 
 
 def find_proxychains_binary(
@@ -147,7 +167,12 @@ def _find_option_key(ops: NmapOptions, name: str):
     return None
 
 
-def adapt_nmap_options_for_proxy(ops: NmapOptions, proxy_dns: bool = True) -> List[str]:
+def adapt_nmap_options_for_proxy(
+    ops: NmapOptions,
+    proxy_dns: bool = True,
+    concurrency: int = 0,
+    max_retries: int = -1,
+) -> List[str]:
     """Mutate NmapOptions in-place so scans work cleanly through a TCP proxy.
 
     Returns a list of human-readable descriptions of any changes made.
@@ -233,6 +258,16 @@ def adapt_nmap_options_for_proxy(ops: NmapOptions, proxy_dns: bool = True) -> Li
         if opt_n is not None:
             ops.d[opt_n] = True
             changes.append("Added -n (disable reverse DNS lookups on proxied placeholder IPs)")
+
+    # 7. Apply proxy concurrency (--min-parallelism) and retry cap (--max-retries)
+    #    unless the user already specified them explicitly in the command.
+    if concurrency and concurrency > 0 and _find_option_key(ops, "min-parallelism") is None:
+        ops["--min-parallelism"] = str(int(concurrency))
+        changes.append(f"Added --min-parallelism {int(concurrency)} (proxy concurrency)")
+
+    if max_retries is not None and max_retries >= 0 and _find_option_key(ops, "max-retries") is None:
+        ops["--max-retries"] = str(int(max_retries))
+        changes.append(f"Added --max-retries {int(max_retries)} (limit stalls on slow/dead exits)")
 
     return changes
 

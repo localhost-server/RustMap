@@ -108,6 +108,28 @@ class ScanProxyToolbarTest(unittest.TestCase):
         self.assertNotIn("https://", cmd_text)
         self.assertNotIn("/termux/termux-docker", cmd_text)
 
+    def test_concurrency_and_max_retries_spinbuttons_persist(self):
+        tb, cfg = self._make_toolbar(
+            enabled=True,
+            proxy_type="socks5",
+            host="192.168.31.204",
+            port=10000,
+            proxy_dns=True,
+            concurrency=50,
+            max_retries=1,
+        )
+        self.assertEqual(tb.concurrency_spin.get_value_as_int(), 50)
+        self.assertEqual(tb.max_retries_spin.get_value_as_int(), 1)
+
+        tb.concurrency_spin.set_value(100)
+        tb.max_retries_spin.set_value(2)
+
+        self.assertEqual(cfg.concurrency, 100)
+        self.assertEqual(cfg.max_retries, 2)
+        settings = tb.get_proxy_settings(validate=True)
+        self.assertEqual(settings.concurrency, 100)
+        self.assertEqual(settings.max_retries, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

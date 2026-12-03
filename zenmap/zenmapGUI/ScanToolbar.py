@@ -62,7 +62,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk, Pango
 
-from zenmapGUI.higwidgets.higboxes import HIGHBox
+from zenmapGUI.higwidgets.higboxes import HIGHBox, HIGVBox
 from zenmapGUI.higwidgets.higlabels import HIGEntryLabel
 
 import zenmapCore.I18N  # lgtm[py/unused-import]
@@ -102,7 +102,7 @@ class ScanCommandToolbar(HIGHBox):
     command = property(get_command, set_command)
 
 
-class ScanProxyToolbar(HIGHBox):
+class ScanProxyToolbar(HIGVBox):
     """Toolbar for configuring and testing an HTTP/SOCKS4/SOCKS5 proxy used
     via proxychains4 for Zenmap scans."""
 
@@ -119,12 +119,16 @@ class ScanProxyToolbar(HIGHBox):
     }
 
     def __init__(self, proxy_config=None):
-        HIGHBox.__init__(self)
+        HIGVBox.__init__(self)
+        self.set_spacing(4)
         self.proxy_config = proxy_config if proxy_config is not None else ProxyConfig()
         self._username = self.proxy_config.username
         self._password = self.proxy_config.password
         self._proxychains_path = self.proxy_config.proxychains_path
         self._loading = True
+
+        self.primary_row = HIGHBox()
+        self.options_row = HIGHBox()
 
         self.proxy_enabled_check = Gtk.CheckButton.new_with_label(_("Use Proxy"))
 
@@ -143,25 +147,50 @@ class ScanProxyToolbar(HIGHBox):
         self.port_entry.set_placeholder_text("10000")
         self.port_entry.set_width_chars(6)
 
-        self.proxy_dns_check = Gtk.CheckButton.new_with_label(_("Remote DNS"))
-        self.auth_button = Gtk.Button.new_with_label(_("Auth..."))
         self.test_button = Gtk.Button.new_with_label(_("Test"))
 
         self.status_label = Gtk.Label(label="")
         self.status_label.set_xalign(0.0)
         self.status_label.set_ellipsize(Pango.EllipsizeMode.END)
 
-        self._pack_noexpand_nofill(self.proxy_enabled_check)
-        self._pack_noexpand_nofill(self.type_label)
-        self._pack_noexpand_nofill(self.type_combo)
-        self._pack_noexpand_nofill(self.host_label)
-        self._pack_noexpand_nofill(self.host_entry)
-        self._pack_noexpand_nofill(self.port_label)
-        self._pack_noexpand_nofill(self.port_entry)
-        self._pack_noexpand_nofill(self.proxy_dns_check)
-        self._pack_noexpand_nofill(self.auth_button)
-        self._pack_noexpand_nofill(self.test_button)
-        self._pack_expand_fill(self.status_label)
+        self.concurrency_label = HIGEntryLabel(_("Concurrency:"))
+        self.concurrency_spin = Gtk.SpinButton.new_with_range(0, 1000, 10)
+        self.concurrency_spin.set_numeric(True)
+        self.concurrency_spin.set_width_chars(4)
+        self.concurrency_spin.set_tooltip_text(
+            _("Minimum concurrent probes (--min-parallelism). Set 0 for Nmap default.")
+        )
+
+        self.max_retries_label = HIGEntryLabel(_("Max Retries:"))
+        self.max_retries_spin = Gtk.SpinButton.new_with_range(0, 20, 1)
+        self.max_retries_spin.set_numeric(True)
+        self.max_retries_spin.set_width_chars(3)
+        self.max_retries_spin.set_tooltip_text(
+            _("Maximum probe retries (--max-retries). Lower values prevent stalls on slow/dead exits.")
+        )
+
+        self.proxy_dns_check = Gtk.CheckButton.new_with_label(_("Remote DNS"))
+        self.auth_button = Gtk.Button.new_with_label(_("Auth..."))
+
+        self.primary_row._pack_noexpand_nofill(self.proxy_enabled_check)
+        self.primary_row._pack_noexpand_nofill(self.type_label)
+        self.primary_row._pack_noexpand_nofill(self.type_combo)
+        self.primary_row._pack_noexpand_nofill(self.host_label)
+        self.primary_row._pack_noexpand_nofill(self.host_entry)
+        self.primary_row._pack_noexpand_nofill(self.port_label)
+        self.primary_row._pack_noexpand_nofill(self.port_entry)
+        self.primary_row._pack_noexpand_nofill(self.test_button)
+        self.primary_row._pack_expand_fill(self.status_label)
+
+        self.options_row._pack_noexpand_nofill(self.concurrency_label)
+        self.options_row._pack_noexpand_nofill(self.concurrency_spin)
+        self.options_row._pack_noexpand_nofill(self.max_retries_label)
+        self.options_row._pack_noexpand_nofill(self.max_retries_spin)
+        self.options_row._pack_noexpand_nofill(self.proxy_dns_check)
+        self.options_row._pack_noexpand_nofill(self.auth_button)
+
+        self._pack_noexpand_nofill(self.primary_row)
+        self._pack_noexpand_nofill(self.options_row)
 
         self._load_from_config()
         self._loading = False
@@ -170,6 +199,8 @@ class ScanProxyToolbar(HIGHBox):
         self.type_combo.connect("changed", self._on_type_changed)
         self.host_entry.connect("focus-out-event", self._on_field_focus_out)
         self.port_entry.connect("focus-out-event", self._on_field_focus_out)
+        self.concurrency_spin.connect("value-changed", self._on_setting_changed)
+        self.max_retries_spin.connect("value-changed", self._on_setting_changed)
         self.proxy_dns_check.connect("toggled", self._on_setting_changed)
         self.auth_button.connect("clicked", self._on_auth_clicked)
         self.test_button.connect("clicked", self._on_test_clicked)
@@ -184,6 +215,8 @@ class ScanProxyToolbar(HIGHBox):
             self.type_combo.set_active_id("socks5")
         self.host_entry.set_text(self.proxy_config.host)
         self.port_entry.set_text(str(self.proxy_config.port))
+        self.concurrency_spin.set_value(self.proxy_config.concurrency)
+        self.max_retries_spin.set_value(max(0, self.proxy_config.max_retries))
         self.proxy_dns_check.set_active(self.proxy_config.proxy_dns)
 
     def _update_sensitivity(self):
@@ -195,6 +228,10 @@ class ScanProxyToolbar(HIGHBox):
             self.host_entry,
             self.port_label,
             self.port_entry,
+            self.concurrency_label,
+            self.concurrency_spin,
+            self.max_retries_label,
+            self.max_retries_spin,
             self.proxy_dns_check,
             self.auth_button,
             self.test_button,
@@ -333,6 +370,8 @@ class ScanProxyToolbar(HIGHBox):
             username=self._username,
             password=self._password,
             proxychains_path=self._proxychains_path,
+            concurrency=self.concurrency_spin.get_value_as_int(),
+            max_retries=self.max_retries_spin.get_value_as_int(),
         )
         if validate or enabled:
             validate_proxy_settings(settings)

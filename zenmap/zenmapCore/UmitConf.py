@@ -684,6 +684,8 @@ class ProxyConfig(object):
     default_username = ""
     default_password = ""
     default_proxychains_path = ""
+    default_concurrency = 50
+    default_max_retries = 1
 
     def __init__(self, parser=None):
         self._parser = parser if parser is not None else config_parser
@@ -703,6 +705,8 @@ class ProxyConfig(object):
         self.username = self.default_username
         self.password = self.default_password
         self.proxychains_path = self.default_proxychains_path
+        self.concurrency = self.default_concurrency
+        self.max_retries = self.default_max_retries
 
     def _get_it(self, p_name, default):
         try:
@@ -770,6 +774,26 @@ class ProxyConfig(object):
     def set_proxychains_path(self, value):
         self._set_it("proxychains_path", str(value).strip())
 
+    def get_concurrency(self):
+        try:
+            val = int(self._get_it("concurrency", self.default_concurrency))
+        except (ValueError, TypeError):
+            return self.default_concurrency
+        return val if 0 <= val <= 1000 else self.default_concurrency
+
+    def set_concurrency(self, value):
+        self._set_it("concurrency", int(value))
+
+    def get_max_retries(self):
+        try:
+            val = int(self._get_it("max_retries", self.default_max_retries))
+        except (ValueError, TypeError):
+            return self.default_max_retries
+        return val if -1 <= val <= 20 else self.default_max_retries
+
+    def set_max_retries(self, value):
+        self._set_it("max_retries", int(value))
+
     def to_settings(self):
         from zenmapCore.ProxySupport import ProxySettings
         return ProxySettings(
@@ -781,6 +805,8 @@ class ProxyConfig(object):
             username=self.username,
             password=self.password,
             proxychains_path=self.proxychains_path,
+            concurrency=self.concurrency,
+            max_retries=self.max_retries,
         )
 
     def from_settings(self, settings):
@@ -792,6 +818,8 @@ class ProxyConfig(object):
         self.username = settings.username
         self.password = settings.password
         self.proxychains_path = settings.proxychains_path
+        self.concurrency = settings.concurrency
+        self.max_retries = settings.max_retries
 
     enabled = property(get_enabled, set_enabled)
     proxy_type = property(get_proxy_type, set_proxy_type)
@@ -801,3 +829,5 @@ class ProxyConfig(object):
     username = property(get_username, set_username)
     password = property(get_password, set_password)
     proxychains_path = property(get_proxychains_path, set_proxychains_path)
+    concurrency = property(get_concurrency, set_concurrency)
+    max_retries = property(get_max_retries, set_max_retries)

@@ -85,6 +85,23 @@ class ProxySettingsValidationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_proxy_settings(s_only_user)
 
+    def test_rejects_invalid_concurrency_or_max_retries(self):
+        for bad_c in (-1, 1001, "fast"):
+            s = ProxySettings(
+                enabled=True, proxy_type="socks5", host="127.0.0.1", port=1080,
+                concurrency=bad_c,
+            )
+            with self.assertRaises(ValueError, msg=f"Should reject concurrency={bad_c!r}"):
+                validate_proxy_settings(s)
+
+        for bad_r in (-2, 21, "many"):
+            s = ProxySettings(
+                enabled=True, proxy_type="socks5", host="127.0.0.1", port=1080,
+                max_retries=bad_r,
+            )
+            with self.assertRaises(ValueError, msg=f"Should reject max_retries={bad_r!r}"):
+                validate_proxy_settings(s)
+
 
 class ProxychainsConfigRenderTest(unittest.TestCase):
     def test_render_socks5_with_remote_dns(self):
@@ -189,6 +206,34 @@ class AdaptNmapOptionsForProxyTest(unittest.TestCase):
         ops.parse_string("nmap -sT -Pn -n -p 80 scanme.nmap.org")
         changes = adapt_nmap_options_for_proxy(ops, proxy_dns=True)
         self.assertEqual(changes, [])
+
+    def test_applies_concurrency_and_max_retries(self):
+        ops = NmapOptions()
+        ops.parse_string("nmap -p 1-100 scanme.nmap.org")
+        changes = adapt_nmap_options_for_proxy(
+            ops, proxy_dns=True, concurrency=50, max_retries=1
+        )
+        rendered = ops.render()
+        self.assertEqual(ops["--min-parallelism"], 50)
+        self.assertEqual(ops["--max-retries"], 1)
+        self.assertIn("--min-parallelism", rendered)
+        self.assertIn("--max-retries", rendered)
+        self.assertTrue(any("--min-parallelism 50" in c for c in changes))
+        self.assertTrue(any("--max-retries 1" in c for c in changes))
+
+    def test_respects_explicit_cli_concurrency_and_retries(self):
+        ops = NmapOptions()
+        ops.parse_string("nmap --min-parallelism 20 --max-retries 3 scanme.nmap.org")
+        adapt_nmap_options_for_proxy(ops, proxy_dns=True, concurrency=80, max_retries=1)
+        self.assertEqual(ops["--min-parallelism"], 20)
+        self.assertEqual(ops["--max-retries"], 3)
+
+    def test_zero_concurrency_omits_min_parallelism(self):
+        ops = NmapOptions()
+        ops.parse_string("nmap -sT -Pn -n scanme.nmap.org")
+        adapt_nmap_options_for_proxy(ops, proxy_dns=True, concurrency=0, max_retries=-1)
+        self.assertIsNone(ops["--min-parallelism"])
+        self.assertIsNone(ops["--max-retries"])
 
 
 class MockProxyConnectionTest(unittest.TestCase):
@@ -308,6 +353,8 @@ class ProxyConfigTest(unittest.TestCase):
             username="u1",
             password="p1",
             proxychains_path="/custom/proxychains4",
+            concurrency=75,
+            max_retries=2,
         )
         cfg.from_settings(new_settings)
         loaded = ProxyConfig(parser=parser).to_settings()

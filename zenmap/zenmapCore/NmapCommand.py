@@ -179,7 +179,10 @@ class NmapCommand(object):
             )
 
         changes = adapt_nmap_options_for_proxy(
-            self.ops, proxy_dns=proxy_settings.proxy_dns
+            self.ops,
+            proxy_dns=proxy_settings.proxy_dns,
+            concurrency=proxy_settings.concurrency,
+            max_retries=proxy_settings.max_retries,
         )
         cfg_content = render_proxychains_config(proxy_settings)
 
